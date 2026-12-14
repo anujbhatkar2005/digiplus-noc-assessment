@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiPlus | NOC Handover</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--muted:#91a4bf;--line:#263750;--text:#edf4ff;--blue:#60a5fa;--red:#f87171;--green:#34d399;--amber:#fbbf24}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,Arial}
+header{padding:24px 4vw;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 14px}p{color:var(--muted);margin:4px 0}
+main{padding:24px 4vw;max-width:1600px;margin:auto}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.metric{font-size:26px;font-weight:700;margin-top:6px}.muted{color:var(--muted)}.layout{display:grid;grid-template-columns:1.4fr 1fr;gap:14px;margin-top:14px}
+.panel{min-width:0;margin-top:14px}.scroll{overflow:auto;max-height:430px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--panel)}
+.pill{padding:3px 8px;border-radius:20px;font-size:12px}.planned{background:#164e3c;color:#a7f3d0}.unplanned{background:#5b2028;color:#fecaca}
+#heat{width:100%;height:520px;display:block;background:#0a1020;border-radius:8px;image-rendering:pixelated}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);margin:10px 0}.dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+small{color:var(--muted)}.error{color:#fca5a5}
+@media(max-width:900px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div><h1>DigiPlus Network Operations Console</h1><p>48-hour KPI monitoring · Handover NOC-5686</p></div><div id="status" class="muted">Loading data…</div></header>
+<main>
+<section class="cards" id="metrics"></section>
+<div class="layout">
+<section class="panel"><h2>Cell availability over time</h2><p>Each row is a cell; each column is a 5-minute interval.</p>
+<div class="legend"><span><i class="dot" style="background:#34d399"></i>Available</span><span><i class="dot" style="background:#f87171"></i>Down</span><span><i class="dot" style="background:#334155"></i>Missing</span></div>
+<canvas id="heat"></canvas><small id="heatinfo"></small></section>
+<section class="panel"><h2>Sleeping-cell suspects</h2><p>Available cells with sustained zero traffic compared with the same time yesterday.</p>
+<div class="scroll"><table><thead><tr><th>Cell</th><th>Zero intervals</th><th>Duration</th></tr></thead><tbody id="sleepers"></tbody></table></div>
+</section></div>
+<section class="panel"><h2>Incidents by site</h2><p>Overlapping cell outages at the same site are grouped into one incident.</p>
+<div class="scroll"><table><thead><tr><th>Site</th><th>Start (UTC)</th><th>End (UTC)</th><th>Cells</th><th>Classification</th></tr></thead><tbody id="incidents"></tbody></table></div></section>
+</main>
+<script>
+async function load(){
+ const status=document.getElementById('status');
+ try{
+  const res=await fetch('/api/dashboard'); if(!res.ok) throw new Error('API returned '+res.status);
+  const d=await res.json();
+  if(d.handover_ref!=='NOC-5686') throw new Error('Missing/incorrect handover_ref');
+  status.textContent='Data loaded · '+d.pipeline.raw_rows.toLocaleString()+' raw rows · '+d.pipeline.workers+' workers';
+  const metrics=[
+   ['Clean readings',d.clean_readings.toLocaleString()],
+   ['Traffic carried',d.total_traffic_gb.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' GB'],
+   ['Unplanned incidents',d.unplanned_incidents],
+   ['Mean PRB',d.mean_prb_pct.toFixed(2)+'%'],
+   ['Sleeping suspects',d.sleeping_cells.length],
+   ['Pipeline throughput',d.pipeline.rows_per_second.toLocaleString()+' rows/s']
+  ];
+  document.getElementById('metrics').innerHTML=metrics.map(x=>`<div class="card"><div class="muted">${x[0]}</div><div class="metric">${x[1]}</div></div>`).join('');
+  document.getElementById('sleepers').innerHTML=d.sleeping_cells.map(x=>`<tr><td><b>${x.cell_id}</b></td><td>${x.max_zero_run_intervals}</td><td>${x.max_zero_run_minutes} min</td></tr>`).join('');
+  document.getElementById('incidents').innerHTML=d.incidents.map(x=>`<tr><td>${x.site_id}</td><td>${x.start.replace('T',' ').slice(0,16)}</td><td>${x.end.replace('T',' ').slice(0,16)}</td><td>${x.cells.join(', ')}</td><td><span class="pill ${x.planned?'planned':'unplanned'}">${x.planned?'Planned':'Unplanned'}</span></td></tr>`).join('');
+  drawHeatmap(d.heatmap);
+ }catch(e){status.innerHTML='<span class="error">'+e.message+'</span>'}
+}
+function drawHeatmap(data){
+ const canvas=document.getElementById('heat'),ctx=canvas.getContext('2d');
+ const rows=data.cells.length,cols=data.timestamps.length;
+ const cellW=2,cellH=2;
+ canvas.width=cols*cellW;canvas.height=rows*cellH;
+ const img=ctx.createImageData(canvas.width,canvas.height);
+ for(let y=0;y<rows;y++){
+  const states=data.cells[y].states;
+  for(let x=0;x<cols;x++){
+   const s=states[x], color=s==='D'?[248,113,113,255]:s==='.'?[52,211,153,255]:[51,65,85,255];
+   for(let dy=0;dy<cellH;dy++)for(let dx=0;dx<cellW;dx++){
+    const i=((y*cellH+dy)*canvas.width+(x*cellW+dx))*4;
+    img.data.set(color,i);
+   }
+  }
+ }
+ ctx.putImageData(img,0,0);
+ document.getElementById('heatinfo').textContent=`${rows} cells × ${cols} five-minute intervals · ${data.timestamps[0]} to ${data.timestamps.at(-1)}`;
+}
+load();
+</script>
+</body></html>
